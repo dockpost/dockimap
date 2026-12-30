@@ -7,7 +7,8 @@ use mail_builder::mime::MimePart;
 use crate::dockpost::provider::connections::{self, Connection, Part, Range};
 use crate::exports::dockpost::provider::mail_files::File;
 use crate::exports::dockpost::provider::mail_store::{Account, Address, Outgoing, Role};
-use crate::session::{Session, quote};
+use crate::parse::{self, Value, field};
+use crate::session::Session;
 use crate::store::{ANSWERED, SEEN, Store, hash};
 use crate::{Error, broken, folders, read, sync, unreachable};
 
@@ -400,11 +401,30 @@ fn tidy(store: &Store, message: &Message, date: i64) -> Result<(), Error> {
     Ok(())
 }
 
-/// The UID of the message with this ID in a folder.
+/// How many of a folder's newest messages may hide one that was just put there.
+const NEWEST: usize = 50;
+
+/// The UID of the message with this ID, if it is among the newest of a folder. Looks at them
+/// itself: some servers, such as GMX, search in an index that learns of new messages late.
 fn find(session: &mut Session, path: &str, id: &str) -> Result<Option<u32>, Error> {
     session.select(path, false)?;
-    let search = format!("UID SEARCH HEADER Message-ID {}", quote(id));
-    Ok(session.command(&search)?.found().into_iter().max())
+    let mut uids = session.search(1, None, "")?;
+    uids.sort_unstable();
+    let newest = &uids[uids.len().saturating_sub(NEWEST)..];
+    if newest.is_empty() {
+        return Ok(None);
+    }
+    let answer = session.command(&format!(
+        "UID FETCH {} (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+        parse::set(newest.iter().copied())
+    ))?;
+    let id = format!("<{id}>");
+    let found = answer.messages().filter_map(|message| {
+        let header = field(message, "BODY[").and_then(Value::bytes)?;
+        header.windows(id.len()).find(|w| *w == id.as_bytes())?;
+        u32::try_from(field(message, "UID").and_then(Value::number)?).ok()
+    });
+    Ok(found.max())
 }
 
 pub fn save_draft(message: &Message) -> Result<String, Error> {
