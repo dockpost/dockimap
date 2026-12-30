@@ -19,8 +19,11 @@ use crate::exports::dockpost::provider::mail_store::Account;
 /// Raised when the tables change: the provider then starts over.
 const VERSION: i64 = 1;
 
-const TABLES: [&str; 11] = [
-    "CREATE TABLE account (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, epoch TEXT NOT NULL)",
+const TABLES: [&str; 13] = [
+    // `top` and `bottom`: the outermost change numbers ever given. None is given twice, even once
+    // no email has it any more: the core would take the second one for known.
+    "CREATE TABLE account (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, epoch TEXT NOT NULL,
+        top INTEGER NOT NULL DEFAULT 0, bottom INTEGER NOT NULL DEFAULT 0)",
     // `low`: every UID from there on is taken in. `reached`: the date of the oldest one.
     "CREATE TABLE folder (id INTEGER PRIMARY KEY, account INTEGER NOT NULL, path TEXT NOT NULL,
         validity INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0,
@@ -34,6 +37,11 @@ const TABLES: [&str; 11] = [
         flags INTEGER NOT NULL, thread TEXT NOT NULL, change INTEGER NOT NULL,
         dead INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX email_change ON email (account, change)",
+    "CREATE TRIGGER email_added AFTER INSERT ON email BEGIN
+        UPDATE account SET top = max(top, new.change), bottom = min(bottom, new.change)
+        WHERE id = new.account; END",
+    "CREATE TRIGGER email_changed AFTER UPDATE OF change ON email BEGIN
+        UPDATE account SET top = max(top, new.change) WHERE id = new.account; END",
     "CREATE INDEX email_server ON email (account, server) WHERE server IS NOT NULL",
     "CREATE INDEX email_mid ON email (account, mid)",
     "CREATE TABLE place (folder INTEGER NOT NULL, uid INTEGER NOT NULL, email INTEGER NOT NULL,
@@ -283,7 +291,7 @@ impl Store {
         for emails in emails.chunks(CHUNK) {
             execute(
                 "UPDATE email SET
-                    change = (SELECT max(0, coalesce(max(change), 0)) FROM email WHERE account = ?1)
+                    change = (SELECT top FROM account WHERE id = ?1)
                         + 1 + j.key,
                     dead = NOT EXISTS (SELECT 1 FROM place WHERE place.email = email.id)
                  FROM json_each(?2) AS j WHERE email.id = j.value AND email.account = ?1",
@@ -437,9 +445,9 @@ impl Store {
             places.push(json!([f.uid, id]));
         }
         let change = if older {
-            "(SELECT min(0, coalesce(min(change), 0)) FROM email WHERE account = ?1) - 1 - j.key"
+            "(SELECT bottom FROM account WHERE id = ?1) - 1 - j.key"
         } else {
-            "(SELECT max(0, coalesce(max(change), 0)) FROM email WHERE account = ?1) + 1 + j.key"
+            "(SELECT top FROM account WHERE id = ?1) + 1 + j.key"
         };
         // The places first: an email without one would count as dead.
         execute(
