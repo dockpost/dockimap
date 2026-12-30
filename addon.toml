@@ -24,3 +24,14 @@ smtp    = "smtp://smtp.mail.me.com"
 domains = ["yahoo.com", "yahoo.de", "yahoo.co.uk", "yahoo.fr", "ymail.com", "rocketmail.com"]
 imap    = "imaps://imap.mail.yahoo.com"
 smtp    = "smtps://smtp.mail.yahoo.com"
+
+# Their own names lead to these servers too, but the certificates do not cover them.
+[[contributes.account.servers]]
+domains = ["gmx.at", "gmx.ch", "gmx.biz", "gmx.eu", "gmx.info", "gmx.org"]
+imap    = "imaps://imap.gmx.net"
+smtp    = "smtps://smtp.gmx.net"
+
+[[contributes.account.servers]]
+domains = ["gmx.li", "gmx.us"]
+imap    = "imaps://imap.gmx.com"
+smtp    = "smtps://smtp.gmx.com"

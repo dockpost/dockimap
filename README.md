@@ -62,6 +62,10 @@ DOCKPOST_IMAP_DIST=$PWD/../dockimap/dist \
 Stalwart has nearly every extension. Dovecot runs twice: as it is, and with few extensions and all
 folders inside the inbox, as older servers do it. CI does the same with Dockpost's `main`.
 
+Before a release, Dockpost's `scripts/test-mailbox.sh <address>...` does what a user does with
+mailboxes at real providers, such as GMX and Gmail: it finds the servers, signs in, sends, moves
+and searches. Use mailboxes made for this.
+
 A released Dockpost installs a `dockpost.*` add-on only when it is signed with the project
 key, so a package built here does not install there. Development builds take it instead:
 
