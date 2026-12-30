@@ -1,0 +1,26 @@
+id       = "dockpost.imap"
+version  = "0.1.0"
+key      = "RWRtZuvlVrvlvGNoqGd7gfbGBwNwriiML3CuRaXeGEVFcNRLtU1bTzUP"
+requires = ["dockpost.provider ^1.9"]
+provides = ["mail.store"]
+network  = []
+
+[contributes.account]
+discovery = ["mail-servers"]
+sign-in   = ["password"]
+
+# Providers that neither publish their servers nor name them as one would guess.
+[[contributes.account.servers]]
+domains = ["t-online.de", "magenta.de"]
+imap    = "imaps://secureimap.t-online.de"
+smtp    = "smtps://securesmtp.t-online.de"
+
+[[contributes.account.servers]]
+domains = ["icloud.com", "me.com", "mac.com"]
+imap    = "imaps://imap.mail.me.com"
+smtp    = "smtp://smtp.mail.me.com"
+
+[[contributes.account.servers]]
+domains = ["yahoo.com", "yahoo.de", "yahoo.co.uk", "yahoo.fr", "ymail.com", "rocketmail.com"]
+imap    = "imaps://imap.mail.yahoo.com"
+smtp    = "smtps://smtp.mail.yahoo.com"
