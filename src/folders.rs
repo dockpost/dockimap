@@ -260,6 +260,15 @@ pub fn prefix(folders: &[Folder]) -> String {
     }
 }
 
+/// Whether a folder is worth showing: it holds messages, or others that need a place in the tree.
+/// Gmail's `[Gmail]` only holds folders with a role, which have places of their own.
+fn shown(folders: &[Folder], folder: &Folder) -> bool {
+    let mut inside = folders
+        .iter()
+        .filter(|f| f.role.is_none() && f.parent() == Some(&folder.path));
+    folder.selectable() || inside.any(|f| shown(folders, f))
+}
+
 /// The folders as the core knows them, by the provider's IDs.
 pub fn mailboxes(folders: &[Folder], known: &[store::Folder]) -> Vec<Mailbox> {
     let id = |path: &str| {
@@ -269,7 +278,10 @@ pub fn mailboxes(folders: &[Folder], known: &[store::Folder]) -> Vec<Mailbox> {
             .map(|k| k.id.to_string())
     };
     let prefix = prefix(folders);
-    let inside = |parent: &&str| prefix.is_empty() || *parent != "INBOX";
+    let folders: Vec<_> = folders.iter().filter(|f| shown(folders, f)).collect();
+    let inside = |parent: &&str| {
+        (prefix.is_empty() || *parent != "INBOX") && folders.iter().any(|f| f.path == *parent)
+    };
     folders
         .iter()
         .enumerate()
@@ -439,4 +451,53 @@ pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
         session.command(&format!("DELETE {}", quote(&path)))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaves_out_folders_that_only_hold_special_ones() {
+        let folder = |path: &str, flags: &[&str], role| Folder {
+            path: path.to_owned(),
+            delimiter: Some("/".to_owned()),
+            flags: flags.iter().map(|&f| f.to_owned()).collect(),
+            role,
+            status: None,
+        };
+        let folders = [
+            folder("INBOX", &[], Some(Role::Inbox)),
+            folder("[Gmail]", &["\\Noselect"], None),
+            folder("[Gmail]/Trash", &[], Some(Role::Trash)),
+            folder("[Gmail]/Trash/Old", &[], None),
+            folder("Work", &["\\Noselect"], None),
+            folder("Work/2026", &["\\Noselect"], None),
+            folder("Work/2026/Bills", &[], None),
+        ];
+        let known: Vec<_> = (1..)
+            .zip(&folders)
+            .map(|(id, f)| store::Folder {
+                id,
+                path: f.path.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let told: Vec<_> = mailboxes(&folders, &known)
+            .into_iter()
+            .map(|m| (m.name, m.parent))
+            .collect();
+        let parent = |id: &str| Some(id.to_owned());
+        assert_eq!(
+            told,
+            [
+                ("Inbox".to_owned(), None),
+                ("Trash".to_owned(), None),
+                ("Old".to_owned(), parent("3")),
+                ("Work".to_owned(), None),
+                ("2026".to_owned(), parent("5")),
+                ("Bills".to_owned(), parent("6")),
+            ]
+        );
+    }
 }
