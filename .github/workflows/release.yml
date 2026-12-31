@@ -33,7 +33,7 @@ jobs:
 
       # A commit, as no release of Dockpost knows providers for mail servers yet.
       - name: Install dockpost-package
-        run: cargo install --locked --git https://github.com/dockpost/dockpost --rev 8adb6fa5782c79cb9b3746145f197717376a945c dockpost-package
+        run: cargo install --locked --git https://github.com/dockpost/dockpost --rev 2fcdd2d3d4acfbbb9c3b73d12ef2372b14b15af9 dockpost-package
 
       - name: Pack and sign
         env:
