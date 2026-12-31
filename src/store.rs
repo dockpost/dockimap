@@ -108,31 +108,31 @@ pub struct Place {
     pub uid: u32,
 }
 
-fn execute(sql: &str, params: &[Value]) -> Result<u64, Error> {
+pub fn execute(sql: &str, params: &[Value]) -> Result<u64, Error> {
     database::execute(sql, params).map_err(|e| Error::Failed(format!("the provider's data: {e}")))
 }
 
-fn query(sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
+pub fn query(sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
     let rows = database::query(sql, params);
     rows.map(|r| r.rows)
         .map_err(|e| Error::Failed(format!("the provider's data: {e}")))
 }
 
-fn int(value: &Value) -> i64 {
+pub fn int(value: &Value) -> i64 {
     match value {
         Value::Integer(i) => *i,
         _ => 0,
     }
 }
 
-fn text(value: &Value) -> Option<String> {
+pub fn text(value: &Value) -> Option<String> {
     match value {
         Value::Text(t) => Some(t.clone()),
         _ => None,
     }
 }
 
-fn list(values: impl serde::Serialize) -> Value {
+pub fn list(values: impl serde::Serialize) -> Value {
     Value::Text(serde_json::to_string(&values).expect("numbers and strings"))
 }
 
@@ -187,7 +187,10 @@ impl Store {
             "place",
             "reference",
             "sent",
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::dav::TABLES.map(|(name, _)| name))
+        {
             execute(&format!("DROP TABLE IF EXISTS {table}"), &[])?;
         }
         for sql in TABLES {

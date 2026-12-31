@@ -1,8 +1,8 @@
 id       = "dockpost.imap"
-version  = "0.1.0"
+version  = "0.2.0"
 key      = "RWRtZuvlVrvlvGNoqGd7gfbGBwNwriiML3CuRaXeGEVFcNRLtU1bTzUP"
-requires = ["dockpost.provider ^1.9"]
-provides = ["mail.store"]
+requires = ["dockpost.provider ^1.11"]
+provides = ["mail.store", "calendar.store", "tasks.store", "contacts.store"]
 network  = []
 
 [contributes.account]
@@ -19,19 +19,28 @@ smtp    = "smtps://securesmtp.t-online.de"
 domains = ["icloud.com", "me.com", "mac.com"]
 imap    = "imaps://imap.mail.me.com"
 smtp    = "smtp://smtp.mail.me.com"
+caldav  = "https://caldav.icloud.com"
+carddav = "https://contacts.icloud.com"
+dav-domain = "icloud.com"
 
 [[contributes.account.servers]]
 domains = ["yahoo.com", "yahoo.de", "yahoo.co.uk", "yahoo.fr", "ymail.com", "rocketmail.com"]
 imap    = "imaps://imap.mail.yahoo.com"
 smtp    = "smtps://smtp.mail.yahoo.com"
+caldav  = "https://caldav.calendar.yahoo.com"
+carddav = "https://carddav.address.yahoo.com"
 
 # Their own names lead to these servers too, but the certificates do not cover them.
 [[contributes.account.servers]]
 domains = ["gmx.at", "gmx.ch", "gmx.biz", "gmx.eu", "gmx.info", "gmx.org"]
 imap    = "imaps://imap.gmx.net"
 smtp    = "smtps://smtp.gmx.net"
+caldav  = "https://caldav.gmx.net"
+carddav = "https://carddav.gmx.net"
 
 [[contributes.account.servers]]
 domains = ["gmx.li", "gmx.us"]
 imap    = "imaps://imap.gmx.com"
 smtp    = "smtps://smtp.gmx.com"
+caldav  = "https://caldav.gmx.com"
+carddav = "https://carddav.gmx.com"
