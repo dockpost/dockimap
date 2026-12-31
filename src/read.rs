@@ -331,6 +331,28 @@ pub fn open(account: &Account, email: &str, number: &str) -> Result<Reader, Erro
     })))
 }
 
+/// The message as the server has it; `None` if it is gone.
+pub fn whole(account: &Account, email: &str) -> Result<Option<Vec<u8>>, Error> {
+    let Some((session, place)) = find(account, email)? else {
+        return Ok(None);
+    };
+    let reader = Reader(RefCell::new(State {
+        session,
+        uid: place.uid,
+        number: String::new(),
+        decoder: Decoder::new(""),
+        at: 0,
+        done: false,
+    }));
+    let mut all = Vec::new();
+    loop {
+        match reader.next()? {
+            piece if piece.is_empty() => return Ok(Some(all)),
+            piece => all.extend(piece),
+        }
+    }
+}
+
 impl Reader {
     pub fn next(&self) -> Result<Vec<u8>, Error> {
         let state = &mut *self.0.borrow_mut();
