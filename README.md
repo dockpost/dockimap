@@ -1,8 +1,12 @@
 # Dockimap
 
-The IMAP and SMTP provider of [Dockpost](https://github.com/dockpost/dockpost), the open-source,
-add-on based mail client: mail from almost any server, such as GMX, WEB.DE, T-Online, iCloud,
-Yahoo, Gmail with an app password, or a mailbox with a domain of your own.
+Connects [Dockpost](https://github.com/dockpost/dockpost), the open-source, add-on based mail
+client, to almost any server:
+
+- **Mail** over IMAP and SMTP, such as iCloud, Yahoo, GMX, Gmail with an app password, or a mailbox
+  with a domain of your own.
+- **Calendars, tasks and contacts** over CalDAV and CardDAV, with the same sign-in or on their own,
+  such as from Nextcloud or Radicale.
 
 It is add-on `dockpost.imap`, a WebAssembly component (`wasm32-wasip2`) that implements Dockpost's
 provider interface, `dockpost:provider`. Dockpost connects, encrypts and signs in; this add-on
@@ -17,6 +21,20 @@ Dockpost finds the servers for most addresses. Some providers want a setting fir
 - **T-Online**: set a password for e-mail programs in the customer centre.
 - **iCloud, Yahoo and Gmail**: create an app password in the account's security settings, and use it
   in place of your own.
+
+## Calendars, tasks and contacts
+
+- Dockpost shows what the servers have. If they refuse the password that works for mail, the account
+  has mail only.
+- A change writes only what Dockpost shows. Attendees, photos, categories and everything else that
+  Dockpost does not know stay as they are.
+- One occurrence of a series can be changed or removed without the others.
+- Changes from other devices show with the next sync.
+- Groups of contacts are not shown.
+- Gmail's calendars and contacts are missing: Google does not take an app password for them.
+
+The decisions behind it:
+[ADR 24](https://github.com/dockpost/dockpost/blob/main/docs/decisions/0024-the-imap-provider-serves-calendars-tasks-and-contacts-over-dav.md).
 
 ## What depends on the server
 
@@ -45,6 +63,10 @@ scripts/dist.sh   # builds the component into dist/, next to addon.toml
 | `src/folders.rs` | folders, their roles and changes to them |
 | `src/read.rs` | texts, attachments and headers |
 | `src/send.rs` | writing messages, SMTP, drafts and copies |
+| `src/dav.rs` | finding calendars and address books, and a copy of what is in them |
+| `src/content.rs` | the lines that iCalendar and vCard files are made of |
+| `src/ical.rs` | times, zones and series in calendar files |
+| `src/calendar.rs`, `src/tasks.rs`, `src/contacts.rs` | reading and changing events, tasks and contacts |
 
 `wit/provider.wit` is a copy of the contract in Dockpost's
 [`wit/`](https://github.com/dockpost/dockpost/tree/main/wit); take a new version of it from
@@ -54,13 +76,13 @@ The tests against real servers are Dockpost's, as they run the component inside 
 checkout of Dockpost next to this one, with Docker:
 
 ```sh
-scripts/stalwart-test-server.sh && scripts/dovecot-test-server.sh
+scripts/stalwart-test-server.sh && scripts/dovecot-test-server.sh && scripts/radicale-test-server.sh
 DOCKPOST_IMAP_DIST=$PWD/../dockimap/dist \
   cargo test -p dockpost-core --test imap -- --ignored --test-threads 3
 ```
 
 Stalwart has nearly every extension. Dovecot runs twice: as it is, and with few extensions and all
-folders inside the inbox, as older servers do it. CI does the same with Dockpost's `main`.
+folders inside the inbox, as older servers do it. Radicale has calendars and contacts only. CI does the same with Dockpost's `main`.
 
 Before a release, Dockpost's `scripts/test-mailbox.sh <address>...` does what a user does with
 mailboxes at real providers, such as GMX and Gmail: it finds the servers, signs in, sends, moves

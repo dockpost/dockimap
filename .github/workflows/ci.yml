@@ -67,6 +67,7 @@ jobs:
         run: |
           dockpost/scripts/stalwart-test-server.sh
           dockpost/scripts/dovecot-test-server.sh
+          dockpost/scripts/radicale-test-server.sh
 
       # Fetches the add-ons that Dockpost's tests are built with.
       - name: Fetch the pinned add-ons
@@ -81,7 +82,7 @@ jobs:
       - name: Show the servers' logs
         if: failure()
         run: |
-          for name in dockpost-stalwart dockpost-dovecot dockpost-dovecot-old; do
+          for name in dockpost-stalwart dockpost-dovecot dockpost-dovecot-old dockpost-radicale; do
             docker logs --tail 100 "$name"
           done
 

@@ -63,15 +63,25 @@ pub fn text(part: &Part, bytes: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-pub fn bodies(account: &Account, emails: &[String]) -> Result<Vec<(String, MessageBody)>, Error> {
+/// Emails with their UIDs in a folder.
+type Uids = Vec<(i64, u32)>;
+type Headers = Vec<(String, String)>;
+
+/// Emails by the folder to read them in, each with its UID there.
+fn folders(account: &Account, emails: &[String]) -> Result<HashMap<String, Uids>, Error> {
     let store = Store::open(account)?;
     let ids: Vec<i64> = emails.iter().filter_map(|id| id.parse().ok()).collect();
-    let mut folders: HashMap<String, Vec<(i64, u32)>> = HashMap::new();
+    let mut folders: HashMap<String, Uids> = HashMap::new();
     for (id, places) in store.places(&ids)? {
         if let Some(place) = places.into_iter().next() {
             folders.entry(place.path).or_default().push((id, place.uid));
         }
     }
+    Ok(folders)
+}
+
+pub fn bodies(account: &Account, emails: &[String]) -> Result<Vec<(String, MessageBody)>, Error> {
+    let folders = folders(account, emails)?;
     let mut out = Vec::new();
     if folders.is_empty() {
         return Ok(out);
@@ -191,28 +201,30 @@ pub fn images(account: &Account, email: &str) -> Result<Vec<Image>, Error> {
     Ok(out)
 }
 
+/// What to fetch for these headers, if any of them can be one.
+fn wanted(names: &[String]) -> Option<String> {
+    let token = |name: &&String| {
+        let good = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        !name.is_empty() && name.bytes().all(good)
+    };
+    let names: Vec<_> = names.iter().filter(token).map(String::as_str).collect();
+    let fields = names.join(" ");
+    (!names.is_empty()).then(|| format!("(UID BODY.PEEK[HEADER.FIELDS ({fields})])"))
+}
+
 /// The raw lines of these headers; `None` if the message is gone.
 fn header_bytes(
     account: &Account,
     email: &str,
     names: &[String],
 ) -> Result<Option<Vec<u8>>, Error> {
-    let token = |name: &&String| {
-        let good = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
-        !name.is_empty() && name.bytes().all(good)
-    };
-    let names: Vec<_> = names.iter().filter(token).map(String::as_str).collect();
-    if names.is_empty() {
+    let Some(wanted) = wanted(names) else {
         return Ok(Some(Vec::new()));
-    }
+    };
     let Some((mut session, place)) = find(account, email)? else {
         return Ok(None);
     };
-    let command = format!(
-        "UID FETCH {} (UID BODY.PEEK[HEADER.FIELDS ({})])",
-        place.uid,
-        names.join(" ")
-    );
+    let command = format!("UID FETCH {} {wanted}", place.uid);
     let answer = session.command(&command)?;
     let bytes = answer.messages().find_map(|m| field(m, "BODY[")?.bytes());
     Ok(bytes.map(<[u8]>::to_vec))
@@ -225,6 +237,34 @@ pub fn headers(
 ) -> Result<Vec<(String, String)>, Error> {
     let bytes = header_bytes(account, email, names)?.unwrap_or_default();
     Ok(split(&bytes, names))
+}
+
+/// The headers of several emails, with one command for each folder they are in.
+pub fn headers_many(
+    account: &Account,
+    emails: &[String],
+    names: &[String],
+) -> Result<Vec<(String, Headers)>, Error> {
+    let mut out = Vec::new();
+    let folders = folders(account, emails)?;
+    let Some(wanted) = wanted(names).filter(|_| !folders.is_empty()) else {
+        return Ok(out);
+    };
+    let mut session = Session::open()?;
+    for (path, messages) in folders {
+        session.select(&path, false)?;
+        let set = crate::parse::set(messages.iter().map(|(_, uid)| *uid));
+        let answer = session.command(&format!("UID FETCH {set} {wanted}"))?;
+        for message in answer.messages() {
+            let uid = field(message, "UID").and_then(Value::number);
+            let id = messages.iter().find(|(_, u)| Some((*u).into()) == uid);
+            let bytes = field(message, "BODY[").and_then(Value::bytes);
+            if let (Some((id, _)), Some(bytes)) = (id, bytes) {
+                out.push((id.to_string(), split(bytes, names)));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Headers as name and raw value, the names as they were asked for.

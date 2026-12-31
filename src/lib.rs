@@ -1,6 +1,7 @@
-//! Dockpost's IMAP and SMTP provider: a WebAssembly component (`wasm32-wasip2`) that the core runs
-//! in its add-on host. The core connects to the account's servers and signs in; the provider
-//! speaks the protocols from there and never sees a password.
+//! Dockpost's provider for mail over IMAP and SMTP, and for calendars, tasks and contacts over
+//! CalDAV and CardDAV: a WebAssembly component (`wasm32-wasip2`) that the core runs in its add-on
+//! host. The core connects to the account's servers and signs in; the provider speaks the
+//! protocols from there and never sees a password.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -9,17 +10,24 @@ wit_bindgen::generate!({
     inline: "
         package dockpost:imap;
         world imap {
-            include dockpost:provider/mail-html-provider@1.9.0;
-            export dockpost:provider/mail-attachments@1.9.0;
-            export dockpost:provider/mail-attachment-data@1.9.0;
-            export dockpost:provider/mail-files@1.9.0;
-            export dockpost:provider/mail-recipients@1.9.0;
-            export dockpost:provider/mail-headers@1.9.0;
-            export dockpost:provider/mail-bodies@1.9.0;
-            export dockpost:provider/mail-search@1.9.0;
-            export dockpost:provider/mail-embedded@1.9.0;
-            export dockpost:provider/mail-folders@1.9.0;
-            export dockpost:provider/mail-watch@1.9.0;
+            include dockpost:provider/mail-html-provider@1.11.0;
+            export dockpost:provider/mail-attachments@1.11.0;
+            export dockpost:provider/mail-attachment-data@1.11.0;
+            export dockpost:provider/mail-files@1.11.0;
+            export dockpost:provider/mail-recipients@1.11.0;
+            export dockpost:provider/mail-headers@1.11.0;
+            export dockpost:provider/mail-bodies@1.11.0;
+            export dockpost:provider/mail-search@1.11.0;
+            export dockpost:provider/mail-embedded@1.11.0;
+            export dockpost:provider/mail-folders@1.11.0;
+            export dockpost:provider/mail-watch@1.11.0;
+            export dockpost:provider/mail-headers-many@1.11.0;
+            export dockpost:provider/calendar-store@1.11.0;
+            export dockpost:provider/calendar-reminders@1.11.0;
+            export dockpost:provider/tasks-store@1.11.0;
+            export dockpost:provider/contacts-store@1.11.0;
+            import dockpost:provider/http@1.11.0;
+            import dockpost:provider/servers@1.11.0;
         }
     ",
     path: "wit",
@@ -27,14 +35,21 @@ wit_bindgen::generate!({
     generate_all,
 });
 
+mod calendar;
+mod contacts;
+mod content;
+mod dav;
 mod folders;
+mod ical;
 mod parse;
 mod read;
 mod send;
 mod session;
 mod store;
 mod sync;
+mod tasks;
 
+use dav::Kind;
 use dockpost::provider::connections;
 use exports::dockpost::provider::account::{self, SignedIn};
 use exports::dockpost::provider::mail_attachment_data as data;
@@ -47,7 +62,7 @@ use exports::dockpost::provider::mail_store::{
 };
 use exports::dockpost::provider::mail_watch::{self as watch, News};
 use exports::dockpost::provider::{
-    mail_bodies, mail_folders, mail_headers, mail_html, mail_search,
+    mail_bodies, mail_folders, mail_headers, mail_headers_many, mail_html, mail_search,
 };
 use send::Message;
 use session::Session;
@@ -69,6 +84,14 @@ fn unreachable(reason: &str) -> Error {
     Error::Unreachable(reason.to_owned())
 }
 
+/// What the account has of this kind; nothing if it has no server for it.
+fn served(kind: Kind) -> Result<Vec<dav::Collection>, Error> {
+    match dockpost::provider::servers::url(kind.service()) {
+        Some(_) => dav::collections(kind),
+        None => Ok(Vec::new()),
+    }
+}
+
 impl account::Guest for Imap {
     fn sign_in(server: String) -> Result<SignedIn, account::Error> {
         let error = |error| match error {
@@ -77,15 +100,37 @@ impl account::Guest for Imap {
             Error::Unreachable(reason) => account::Error::Unreachable(reason),
             Error::Failed(reason) => account::Error::Failed(reason),
         };
-        Session::open().map_err(error)?;
-        // An account that cannot send is better noticed now than with the first message.
-        connections::open("smtp").map_err(broken).map_err(error)?;
+        let mut contracts = Vec::new();
+        if server.starts_with("imap") {
+            Session::open().map_err(error)?;
+            // An account that cannot send is better noticed now than with the first message.
+            connections::open("smtp").map_err(broken).map_err(error)?;
+            contracts.push("mail.store");
+        }
+        // These may be refused where mail works; the core tells the user what is missing.
+        let mut refused = None;
+        match served(Kind::Calendars) {
+            Ok(calendars) => {
+                let has = |component| calendars.iter().any(|c| c.takes(component));
+                contracts.extend(has("VEVENT").then_some("calendar.store"));
+                contracts.extend(has("VTODO").then_some("tasks.store"));
+            }
+            Err(reason) => refused = Some(reason),
+        }
+        match served(Kind::Contacts) {
+            Ok(books) => contracts.extend((!books.is_empty()).then_some("contacts.store")),
+            Err(reason) => refused = refused.or(Some(reason)),
+        }
+        if contracts.is_empty() {
+            let nothing = || Error::Failed("the server has nothing for Dockpost".to_owned());
+            return Err(error(refused.unwrap_or_else(nothing)));
+        }
         let address = connections::address();
         Ok(SignedIn {
             remote_id: address.clone(),
             name: address,
             server,
-            contracts: vec!["mail.store".to_owned()],
+            contracts: contracts.into_iter().map(str::to_owned).collect(),
         })
     }
 }
@@ -289,6 +334,16 @@ impl mail_headers::Guest for Imap {
         names: Vec<String>,
     ) -> Result<Vec<(String, String)>, Error> {
         read::headers(&account, &email, &names)
+    }
+}
+
+impl mail_headers_many::Guest for Imap {
+    fn headers(
+        account: Account,
+        emails: Vec<String>,
+        names: Vec<String>,
+    ) -> Result<Vec<(String, Vec<(String, String)>)>, Error> {
+        read::headers_many(&account, &emails, &names)
     }
 }
 
