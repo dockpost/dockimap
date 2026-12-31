@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use mail_parser::MessageParser;
 
 use crate::Error;
+use crate::exports::dockpost::provider::mail_find::Query;
 use crate::exports::dockpost::provider::mail_store::{
     Account, Address, Changes, Email, Flags, Role, States,
 };
@@ -596,7 +597,77 @@ fn emails(
     Ok(ids.iter().filter_map(|id| out.remove(id)).collect())
 }
 
-pub fn search(account: &Account, words: &[String], limit: u32) -> Result<Vec<Email>, Error> {
+/// Where a word is looked for.
+#[derive(Clone, Copy)]
+pub enum Key {
+    Text,
+    From,
+    To,
+    Subject,
+}
+
+/// What a search asks for.
+#[derive(Default)]
+pub struct Wanted {
+    pub words: Vec<(Key, String)>,
+    pub folder: Option<String>,
+    pub since: Option<i64>,
+    pub before: Option<i64>,
+    pub has_attachment: bool,
+}
+
+impl From<Query> for Wanted {
+    fn from(query: Query) -> Self {
+        let keyed = |key, words: Vec<String>| words.into_iter().map(move |w| (key, w));
+        Self {
+            words: keyed(Key::Text, query.words)
+                .chain(keyed(Key::From, query.from))
+                .chain(keyed(Key::To, query.to))
+                .chain(keyed(Key::Subject, query.subject))
+                .collect(),
+            folder: query.mailbox,
+            since: query.since,
+            before: query.before,
+            has_attachment: query.has_attachment,
+        }
+    }
+}
+
+impl Wanted {
+    /// The criteria of a `SEARCH`, each with a space before it. IMAP compares days only, in a
+    /// zone of the server's choice, so a day more is asked for on both sides.
+    fn criteria(&self, literals: bool) -> String {
+        let mut all = String::new();
+        for (key, word) in &self.words {
+            // A literal is the right way for other than ASCII, if it needs no round trip.
+            let word = if !word.is_ascii() && literals {
+                format!("{{{}+}}\r\n{word}", word.len())
+            } else {
+                quote(word)
+            };
+            all.push_str(&match key {
+                Key::Text => format!(" TEXT {word}"),
+                Key::From => format!(" FROM {word}"),
+                Key::To => format!(" OR TO {word} CC {word}"),
+                Key::Subject => format!(" SUBJECT {word}"),
+            });
+        }
+        let day = |ms: i64, days: i64| {
+            let at = ms.saturating_add(days * 86_400_000);
+            let at = occur::jiff::Timestamp::from_millisecond(at).ok()?;
+            Some(at.strftime("%-d-%b-%Y").to_string())
+        };
+        if let Some(day) = self.since.and_then(|ms| day(ms, -1)) {
+            all.push_str(&format!(" SINCE {day}"));
+        }
+        if let Some(day) = self.before.and_then(|ms| day(ms, 2)) {
+            all.push_str(&format!(" BEFORE {day}"));
+        }
+        all
+    }
+}
+
+pub fn search(account: &Account, wanted: &Wanted, limit: u32) -> Result<Vec<Email>, Error> {
     let store = Store::open(account)?;
     let mut session = Session::open()?;
     let listed = folders::list(&mut session)?;
@@ -606,25 +677,17 @@ pub fn search(account: &Account, words: &[String], limit: u32) -> Result<Vec<Ema
     let folders: Vec<_> = listed
         .iter()
         .filter(|f| f.status.as_ref().is_some_and(|s| s.messages > 0))
-        .filter(everything)
+        .filter(|f| wanted.folder.is_some() || everything(f))
         .filter_map(|f| known.iter().find(|k| k.path == f.path))
+        .filter(|k| (wanted.folder.as_ref()).is_none_or(|id| *id == k.id.to_string()))
         .collect();
-    let mut texts = String::new();
-    for word in words {
-        texts.push_str(" TEXT ");
-        // A literal is the right way for other than ASCII, if it needs no round trip.
-        if !word.is_ascii() && (session.can("LITERAL+") || session.can("LITERAL-")) {
-            texts.push_str(&format!("{{{}+}}\r\n{word}", word.len()));
-        } else {
-            texts.push_str(&quote(word));
-        }
-    }
+    let criteria = wanted.criteria(session.can("LITERAL+") || session.can("LITERAL-"));
     let commands: Vec<_> = folders
         .iter()
         .flat_map(|f| {
             [
                 format!("EXAMINE {}", quote(&f.path)),
-                format!("UID SEARCH CHARSET UTF-8 NOT DELETED{texts}"),
+                format!("UID SEARCH CHARSET UTF-8 NOT DELETED{criteria}"),
             ]
         })
         .collect();
@@ -633,7 +696,9 @@ pub fn search(account: &Account, words: &[String], limit: u32) -> Result<Vec<Ema
     for commands in commands.chunks(20) {
         answers.extend(session.commands(commands)?);
     }
-    let limit = limit as usize;
+    // IMAP has no search for attachments, and servers differ on `HEADER Content-Type`.
+    // ponytail: looks at ten times as many emails instead; page through them if too few are found.
+    let limit = limit as usize * if wanted.has_attachment { 10 } else { 1 };
     let mut cache = HashMap::new();
     let mut ids = Vec::new();
     for (folder, answers) in folders.iter().zip(answers.chunks(2)) {
@@ -667,12 +732,36 @@ pub fn search(account: &Account, words: &[String], limit: u32) -> Result<Vec<Ema
     let mut rows = store.emails(&ids)?;
     rows.sort_by_key(|(_, _, _, date, _)| -date);
     let newest: Vec<_> = rows.iter().take(limit).map(|row| row.0).collect();
-    emails(&store, &mut session, &newest, cache)
+    let mut found = emails(&store, &mut session, &newest, cache)?;
+    if wanted.has_attachment {
+        found.retain(|email| email.has_attachment);
+        found.truncate(limit / 10);
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_becomes_search_criteria() {
+        let wanted = Wanted {
+            words: vec![
+                (Key::Text, "budget".to_owned()),
+                (Key::From, "J\u{fc}rgen".to_owned()),
+                (Key::To, "a \"b\"".to_owned()),
+            ],
+            since: Some(1_790_812_800_000),
+            before: Some(1_793_491_200_000),
+            ..Wanted::default()
+        };
+        assert_eq!(
+            wanted.criteria(true),
+            " TEXT \"budget\" FROM {7+}\r\nJ\u{fc}rgen OR TO \"a \\\"b\\\"\" CC \"a \\\"b\\\"\" \
+             SINCE 30-Sep-2026 BEFORE 3-Nov-2026"
+        );
+    }
 
     #[test]
     fn a_state_only_counts_for_the_database_it_is_from() {

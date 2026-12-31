@@ -10,24 +10,26 @@ wit_bindgen::generate!({
     inline: "
         package dockpost:imap;
         world imap {
-            include dockpost:provider/mail-html-provider@1.11.0;
-            export dockpost:provider/mail-attachments@1.11.0;
-            export dockpost:provider/mail-attachment-data@1.11.0;
-            export dockpost:provider/mail-files@1.11.0;
-            export dockpost:provider/mail-recipients@1.11.0;
-            export dockpost:provider/mail-headers@1.11.0;
-            export dockpost:provider/mail-bodies@1.11.0;
-            export dockpost:provider/mail-search@1.11.0;
-            export dockpost:provider/mail-embedded@1.11.0;
-            export dockpost:provider/mail-folders@1.11.0;
-            export dockpost:provider/mail-watch@1.11.0;
-            export dockpost:provider/mail-headers-many@1.11.0;
-            export dockpost:provider/calendar-store@1.11.0;
-            export dockpost:provider/calendar-reminders@1.11.0;
-            export dockpost:provider/tasks-store@1.11.0;
-            export dockpost:provider/contacts-store@1.11.0;
-            import dockpost:provider/http@1.11.0;
-            import dockpost:provider/servers@1.11.0;
+            include dockpost:provider/mail-html-provider@1.13.0;
+            export dockpost:provider/mail-attachments@1.13.0;
+            export dockpost:provider/mail-attachment-data@1.13.0;
+            export dockpost:provider/mail-files@1.13.0;
+            export dockpost:provider/mail-recipients@1.13.0;
+            export dockpost:provider/mail-headers@1.13.0;
+            export dockpost:provider/mail-bodies@1.13.0;
+            export dockpost:provider/mail-search@1.13.0;
+            export dockpost:provider/mail-embedded@1.13.0;
+            export dockpost:provider/mail-folders@1.13.0;
+            export dockpost:provider/mail-watch@1.13.0;
+            export dockpost:provider/mail-headers-many@1.13.0;
+            export dockpost:provider/calendar-store@1.13.0;
+            export dockpost:provider/calendar-reminders@1.13.0;
+            export dockpost:provider/tasks-store@1.13.0;
+            export dockpost:provider/contacts-store@1.13.0;
+            export dockpost:provider/mail-find@1.13.0;
+            export dockpost:provider/mail-source@1.13.0;
+            import dockpost:provider/http@1.13.0;
+            import dockpost:provider/servers@1.13.0;
         }
     ",
     path: "wit",
@@ -62,7 +64,8 @@ use exports::dockpost::provider::mail_store::{
 };
 use exports::dockpost::provider::mail_watch::{self as watch, News};
 use exports::dockpost::provider::{
-    mail_bodies, mail_folders, mail_headers, mail_headers_many, mail_html, mail_search,
+    mail_bodies, mail_find, mail_folders, mail_headers, mail_headers_many, mail_html, mail_search,
+    mail_source,
 };
 use send::Message;
 use session::Session;
@@ -349,7 +352,24 @@ impl mail_headers_many::Guest for Imap {
 
 impl mail_search::Guest for Imap {
     fn search(account: Account, words: Vec<String>, limit: u32) -> Result<Vec<Email>, Error> {
-        sync::search(&account, &words, limit)
+        let words = words.iter().map(|w| (sync::Key::Text, w.clone())).collect();
+        let query = sync::Wanted {
+            words,
+            ..sync::Wanted::default()
+        };
+        sync::search(&account, &query, limit)
+    }
+}
+
+impl mail_find::Guest for Imap {
+    fn find(account: Account, query: mail_find::Query, limit: u32) -> Result<Vec<Email>, Error> {
+        sync::search(&account, &sync::Wanted::from(query), limit)
+    }
+}
+
+impl mail_source::Guest for Imap {
+    fn source(account: Account, email: String) -> Result<Option<mail_source::Location>, Error> {
+        Ok(read::whole(&account, &email)?.map(mail_source::Location::Data))
     }
 }
 
