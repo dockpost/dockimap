@@ -5,10 +5,12 @@
 use crate::Error;
 use crate::content::{Block, Item, Property};
 use crate::dav::{self, Kind, Object};
-use crate::exports::dockpost::provider::calendar_reminders::{self as rem, Reminders, Synced};
+use crate::exports::dockpost::provider::calendar_guests::{self as gst, Invited, Meeting, Synced};
+use crate::exports::dockpost::provider::calendar_reminders::{self as rem, Reminders};
 use crate::exports::dockpost::provider::calendar_store::{
     self as cal, Account, Changes, Details, Scope,
 };
+use crate::guests;
 use crate::ical::{self, Moment, Zone};
 
 const DAY: i64 = 86_400;
@@ -49,6 +51,43 @@ impl cal::Guest for crate::Imap {
 }
 
 impl rem::Guest for crate::Imap {
+    fn sync(
+        account: Account,
+        state: Option<String>,
+        window: cal::Span,
+    ) -> Result<rem::Synced, Error> {
+        let synced = <Self as gst::Guest>::sync(account, state, window)?;
+        Ok(rem::Synced {
+            changes: synced.changes,
+            reminders: synced.reminders,
+        })
+    }
+
+    fn create(
+        account: Account,
+        details: Details,
+        reminders: Option<Vec<u32>>,
+    ) -> Result<String, Error> {
+        <Self as gst::Guest>::create(account, details, reminders, None)
+    }
+
+    fn update(
+        account: Account,
+        event: String,
+        details: Details,
+        reminders: Option<Vec<u32>>,
+        scope: Scope,
+    ) -> Result<(), Error> {
+        <Self as gst::Guest>::update(account, event, details, reminders, None, scope)
+    }
+}
+
+/// The prefixes of a state, which say whether the server invites guests. They change when more of
+/// an event is read, so that all are read again.
+const INVITES: &str = "2i/";
+const TELLS_NOBODY: &str = "2n/";
+
+impl gst::Guest for crate::Imap {
     fn sync(account: Account, state: Option<String>, window: cal::Span) -> Result<Synced, Error> {
         let all = dav::collections(Kind::Calendars)?;
         let calendars: Vec<_> = all.iter().filter(|c| c.takes("VEVENT")).collect();
@@ -68,16 +107,26 @@ impl rem::Guest for crate::Imap {
             state,
             more: false,
         };
-        let mut reminders = Vec::new();
+        let (mut reminders, mut meetings) = (Vec::new(), Vec::new());
+        let was = changes.state.as_deref().unwrap_or_default();
+        let invites = match calendars_at(&changes.calendars) {
+            _ if was.starts_with(INVITES) => true,
+            _ if was.starts_with(TELLS_NOBODY) => false,
+            Some(calendar) => dav::invites(calendar)?,
+            None => false,
+        };
         match dav::sync(&account, Kind::Calendars, &all, |c| c.takes("VEVENT"))? {
             None => changes.more = true,
             Some(copies) => {
-                // The number goes up when more of an event is read, so that all are read again.
-                let state = format!("1/{}-{}/{}", window.start, window.end, copies.state);
+                let prefix = if invites { INVITES } else { TELLS_NOBODY };
+                let state = format!("{prefix}{}-{}/{}", window.start, window.end, copies.state);
                 if changes.state.as_ref() != Some(&state) {
                     let objects = copies.objects()?;
-                    let found = objects.iter().flat_map(|object| events(object, &window));
-                    for (event, minutes) in found {
+                    let found = objects
+                        .iter()
+                        .flat_map(|object| events(object, &window, &account.remote_id));
+                    for (event, minutes, meeting) in found {
+                        meetings.extend(meeting);
                         reminders.push(Reminders {
                             event: event.id.clone(),
                             minutes,
@@ -89,41 +138,67 @@ impl rem::Guest for crate::Imap {
                 }
             }
         }
-        Ok(Synced { changes, reminders })
+        Ok(Synced {
+            changes,
+            reminders,
+            meetings,
+            invites,
+        })
     }
 
-    fn create(_: Account, details: Details, reminders: Option<Vec<u32>>) -> Result<String, Error> {
+    fn create(
+        _: Account,
+        details: Details,
+        reminders: Option<Vec<u32>>,
+        invited: Option<Invited>,
+    ) -> Result<String, Error> {
         let uid = ical::uid();
         let now = ical::now();
         let lines = vec![format!("UID:{uid}"), format!("CREATED:{now}")];
         let mut event = Block::new("VEVENT", lines);
         let (start, end) = times(&details, None)?;
-        write(&mut event, &details, &start, &end, reminders.as_deref());
+        write(
+            &mut event,
+            &details,
+            &start,
+            &end,
+            reminders.as_deref(),
+            None,
+        );
         if let Some(recurrence) = &details.recurrence {
             event.add([rule(recurrence, &start)]);
         }
         let zone = ical::describe(&start.zone, start.key);
-        let data = ical::file(event, zone);
+        let mut data = ical::file(event, zone);
+        if let Some(invited) = invited {
+            let mut file = parse(&data)?;
+            guests::invite(&mut file, &invited, dav::invites(&details.calendar)?);
+            data = file.write();
+        }
         dav::create(Kind::Calendars, &details.calendar, &uid, data)
     }
 
     /// A series keeps its rule unless `details` brings one; moving one of its occurrences
     /// moves every occurrence by as much.
     fn update(
-        _: Account,
+        account: Account,
         event: String,
         details: Details,
         reminders: Option<Vec<u32>>,
+        invited: Option<Invited>,
         scope: Scope,
     ) -> Result<(), Error> {
         let (href, key) = split(&event);
         let gone = || Error::Failed("the event is gone".to_owned());
         let (data, etag) = dav::get(href)?.ok_or_else(gone)?;
         let mut file = parse(&data)?;
-        let reminders = reminders.as_deref();
+        let (reminders, own) = (reminders.as_deref(), account.remote_id.as_str());
         match (key, scope) {
-            (Some(key), Scope::Occurrence) => change_one(&mut file, key, &details, reminders)?,
-            _ => change_all(&mut file, key, &details, reminders)?,
+            (Some(key), Scope::Occurrence) => change_one(&mut file, key, &details, reminders, own)?,
+            _ => change_all(&mut file, key, &details, reminders, own)?,
+        }
+        if let Some(invited) = invited {
+            guests::invite(&mut file, &invited, dav::invites(&details.calendar)?);
         }
         dav::put(Kind::Calendars, href, file.write(), etag.as_deref())?;
         match (key, scope) {
@@ -131,6 +206,16 @@ impl rem::Guest for crate::Imap {
             _ => dav::relocate(href, &details.calendar),
         }
     }
+
+    fn object(_: Account, event: String) -> Result<Option<String>, Error> {
+        Ok(dav::get(split(&event).0)?.map(|(data, _)| data))
+    }
+}
+
+/// A calendar to ask what the server can do.
+fn calendars_at(calendars: &[cal::Calendar]) -> Option<&str> {
+    let own = calendars.iter().find(|c| c.is_default);
+    own.or(calendars.first()).map(|c| c.id.as_str())
 }
 
 /// The file's address and, for an occurrence, when the series would have it.
@@ -167,8 +252,13 @@ fn read_times(event: &Block, zones: &str) -> Option<(Moment, Moment)> {
     Some((start, end))
 }
 
-/// What one file has within the window, each with its reminders.
-fn events(object: &Object, window: &cal::Span) -> Vec<(cal::Event, Vec<u32>)> {
+/// What one file has within the window, each with its reminders and its guests. `own` is the user's
+/// address.
+fn events(
+    object: &Object,
+    window: &cal::Span,
+    own: &str,
+) -> Vec<(cal::Event, Vec<u32>, Option<Meeting>)> {
     let Some(file) = Block::parse(&object.data) else {
         return Vec::new();
     };
@@ -209,7 +299,8 @@ fn events(object: &Object, window: &cal::Span) -> Vec<(cal::Event, Vec<u32>)> {
             },
             busy: !event.text("TRANSP").eq_ignore_ascii_case("TRANSPARENT"),
         };
-        out.push((found, reminders(event, end.key - start.key)));
+        let meeting = guests::meeting(event, &found.id, own);
+        out.push((found, reminders(event, end.key - start.key), meeting));
     };
 
     let all: Vec<_> = file.blocks("VEVENT").collect();
@@ -307,13 +398,16 @@ fn times(details: &Details, before: Option<&Zone>) -> Result<(Moment, Moment), E
     }
 }
 
-/// Writes what Dockpost shows into an event; all else in it stays.
+/// Writes what Dockpost shows into an event; all else in it stays. `moved` is the user's address if
+/// the event gets another time: only then a new version begins (RFC 5546, section 2.1.4), and its
+/// guests have to answer once more.
 fn write(
     event: &mut Block,
     details: &Details,
     start: &Moment,
     end: &Moment,
     reminders: Option<&[u32]>,
+    moved: Option<&str>,
 ) {
     ical::set(event, "SUMMARY", &details.title);
     if ical::set(event, "LOCATION", &details.location) {
@@ -347,10 +441,17 @@ fn write(
             event.items.push(Item::Block(alarm));
         }
     }
+    if let Some(own) = moved {
+        next_version(event);
+        guests::ask_again(event, own);
+    }
+    ical::touch(event);
+}
+
+fn next_version(event: &mut Block) {
     let sequence: u32 = event.text("SEQUENCE").parse().unwrap_or(0);
     event.remove(&["SEQUENCE"]);
     event.add([format!("SEQUENCE:{}", sequence + 1)]);
-    ical::touch(event);
 }
 
 /// Adds the zone's description, if the file does not have it.
@@ -402,6 +503,7 @@ fn change_one(
     key: i64,
     details: &Details,
     reminders: Option<&[u32]>,
+    own: &str,
 ) -> Result<(), Error> {
     let zones = ical::zones(file);
     let gone = || Error::Failed("the event is gone".to_owned());
@@ -412,15 +514,33 @@ fn change_one(
     match changed {
         Some(index) => {
             let event = file.blocks_mut("VEVENT").nth(index).ok_or_else(gone)?;
-            write(event, details, &start, &end, reminders);
+            let moved = other_time(read_times(event, &zones), &start, &end);
+            write(
+                event,
+                details,
+                &start,
+                &end,
+                reminders,
+                moved.then_some(own),
+            );
         }
         None => {
             let is_series = |e: &&Block| e.get("RECURRENCE-ID").is_none();
             let series = file.blocks("VEVENT").find(is_series).cloned();
             let mut event = series.ok_or_else(gone)?;
+            let usual = read_times(&event, &zones)
+                .map(|(start, end)| (of.clone(), of.at(of.key + end.key - start.key)));
+            let moved = other_time(usual, &start, &end);
             event.remove(&["RRULE", "RDATE", "EXDATE", "EXRULE"]);
             event.add([of.write("RECURRENCE-ID")]);
-            write(&mut event, details, &start, &end, reminders);
+            write(
+                &mut event,
+                details,
+                &start,
+                &end,
+                reminders,
+                moved.then_some(own),
+            );
             file.items.push(Item::Block(event));
         }
     }
@@ -428,11 +548,20 @@ fn change_one(
     Ok(())
 }
 
+/// Whether an event that had these times gets others.
+fn other_time(before: Option<(Moment, Moment)>, start: &Moment, end: &Moment) -> bool {
+    let date = |m: &Moment| m.zone == Zone::Date;
+    !before.is_some_and(|(from, to)| {
+        (from.key, to.key, date(&from)) == (start.key, end.key, date(start))
+    })
+}
+
 fn change_all(
     file: &mut Block,
     key: Option<i64>,
     details: &Details,
     reminders: Option<&[u32]>,
+    own: &str,
 ) -> Result<(), Error> {
     let zones = ical::zones(file);
     let gone = || Error::Failed("the event is gone".to_owned());
@@ -446,7 +575,7 @@ fn change_all(
     let is_series = |e: &&mut Block| e.get("RECURRENCE-ID").is_none();
     let series = { file.blocks_mut("VEVENT") }.find(is_series);
     let series = series.ok_or_else(gone)?;
-    let (before, _) = read_times(series, &zones).ok_or_else(gone)?;
+    let (before, before_end) = read_times(series, &zones).ok_or_else(gone)?;
     let (start, end) = times(details, Some(&before.zone))?;
     let start = as_before(start, &before);
     let length = end.key - start.key;
@@ -454,7 +583,14 @@ fn change_all(
     let new = before.moved(by, &start.zone);
     let moved = by != 0 || new.zone != before.zone;
 
-    write(series, details, &new, &new.at(new.key + length), reminders);
+    let new_end = new.at(new.key + length);
+    let other = other_time(Some((before.clone(), before_end)), &new, &new_end)
+        || details.recurrence.as_ref().is_some_and(|r| {
+            let rules = series.properties().find(|p| p.name == "RRULE");
+            rules.is_none_or(|p| format!("RRULE:{}", p.value) != rule(r, &new))
+        });
+    let version = other.then_some(own);
+    write(series, details, &new, &new_end, reminders, version);
     if let Some(recurrence) = &details.recurrence {
         series.remove(&["RRULE"]);
         series.add([rule(recurrence, &new)]);
@@ -498,7 +634,9 @@ fn change_all(
                 event.remove(&["DTSTART", "DTEND", "DURATION"]);
                 let end = target.at(target.key + end.key - start.key);
                 event.add([target.write("DTSTART"), end.write("DTEND")]);
+                guests::ask_again(event, own);
             }
+            next_version(event);
             event.remove(&["RECURRENCE-ID"]);
             event.add([target.write("RECURRENCE-ID")]);
         }
@@ -586,6 +724,7 @@ fn exclude(file: &mut Block, key: i64) -> bool {
     });
     if let Some(series) = file.blocks_mut("VEVENT").find(|e| is_series(e)) {
         series.add([of.write("EXDATE")]);
+        next_version(series);
         ical::touch(series);
     }
     file.blocks("VEVENT").next().is_some()
@@ -602,7 +741,7 @@ mod tests {
         Moment::new(local, Zone::Utc).key
     }
 
-    fn read(data: &str) -> Vec<(cal::Event, Vec<u32>)> {
+    fn read(data: &str) -> Vec<(cal::Event, Vec<u32>, Option<Meeting>)> {
         let object = Object {
             href: "https://dav.example.com/1.ics".to_owned(),
             collection: "https://dav.example.com/".to_owned(),
@@ -612,8 +751,8 @@ mod tests {
             start: utc("2026-01-01T00:00:00") * 1000,
             end: utc("2027-01-01T00:00:00") * 1000,
         };
-        let mut found = events(&object, &window);
-        found.sort_by_key(|(e, _)| match &e.time {
+        let mut found = events(&object, &window, "me@example.com");
+        found.sort_by_key(|(e, ..)| match &e.time {
             cal::Time::Timed(span) => span.start,
             cal::Time::AllDay(days) => ical::date(&days.start).unwrap().key * 1000,
         });
@@ -634,7 +773,7 @@ mod tests {
             }
             cal::Time::AllDay(days) => days.start.clone(),
         };
-        read(data).iter().map(|(e, _)| start(e)).collect()
+        read(data).iter().map(|(e, ..)| start(e)).collect()
     }
 
     fn details(start: &str, minutes: i64) -> Details {
@@ -662,7 +801,7 @@ mod tests {
             starts(SERIES),
             ["10-05 09:00", "10-19 11:00", "10-26 09:00", "11-02 09:00"]
         );
-        let titles: Vec<_> = found.iter().map(|(e, _)| e.title.as_str()).collect();
+        let titles: Vec<_> = found.iter().map(|(e, ..)| e.title.as_str()).collect();
         assert_eq!(titles, ["Standup", "Standup, later", "Standup", "Standup"]);
         assert_eq!(found[0].1, [15]);
         assert_eq!(found[0].0.time_zone.as_deref(), Some("Europe/Berlin"));
@@ -682,6 +821,7 @@ mod tests {
             key,
             &details("2026-10-26T13:00:00", 30),
             Some(&[5]),
+            "",
         )
         .unwrap();
         let once = file.write();
@@ -697,7 +837,14 @@ mod tests {
         assert_eq!(once.matches("ATTENDEE;CN=Sam").count(), 2);
         assert_eq!(once.matches("ACTION:EMAIL").count(), 2);
 
-        change_one(&mut file, key, &details("2026-10-27T08:00:00", 30), None).unwrap();
+        change_one(
+            &mut file,
+            key,
+            &details("2026-10-27T08:00:00", 30),
+            None,
+            "",
+        )
+        .unwrap();
         let twice = file.write();
         assert_eq!(starts(&twice)[2], "10-27 09:00");
         assert_eq!(read(&twice)[2].1, [5]);
@@ -717,6 +864,7 @@ mod tests {
             Some(key),
             &details("2026-11-03T09:00:00", 60),
             None,
+            "",
         )
         .unwrap();
         let moved = file.write();
@@ -731,8 +879,9 @@ mod tests {
         let mut file = parse(SERIES).unwrap();
         let mut new = details("2026-10-19T09:00:00", 60);
         new.title = "Daily".to_owned();
-        change_all(&mut file, Some(utc("2026-10-19T07:00:00")), &new, None).unwrap();
+        change_all(&mut file, Some(utc("2026-10-19T07:00:00")), &new, None, "").unwrap();
         let named = file.write();
+        assert!(!named.contains("SEQUENCE"), "no new time, no new version");
         assert_eq!(starts(&named), starts(SERIES));
         assert!(named.contains("SUMMARY:Daily"));
     }
@@ -745,7 +894,7 @@ mod tests {
             start: "2026-10-05".to_owned(),
             end: "2026-10-06".to_owned(),
         });
-        change_all(&mut file, Some(utc("2026-10-05T07:00:00")), &new, None).unwrap();
+        change_all(&mut file, Some(utc("2026-10-05T07:00:00")), &new, None, "").unwrap();
         let found = starts(&file.write());
         assert_eq!(
             found,
@@ -766,12 +915,12 @@ mod tests {
         });
         let (start, end) = times(&new, None).unwrap();
         let mut event = Block::new("VEVENT", vec!["UID:2".to_owned()]);
-        write(&mut event, &new, &start, &end, Some(&[0, 60]));
+        write(&mut event, &new, &start, &end, Some(&[0, 60]), None);
         event.add([rule(new.recurrence.as_ref().unwrap(), &start)]);
         let data = ical::file(event, ical::describe(&start.zone, start.key));
 
         assert_eq!(starts(&data), ["12-24 17:00", "12-26 17:00", "12-28 17:00"]);
-        let (first, minutes) = &read(&data)[0];
+        let (first, minutes, _) = &read(&data)[0];
         assert_eq!(
             (first.location.as_str(), first.busy),
             ("Home; upstairs", false)
@@ -787,7 +936,14 @@ mod tests {
         assert_eq!(starts(&data), ["10-19 11:00"]);
         let key = split(&read(&data)[0].0.id).1.unwrap();
         let mut file = parse(&data).unwrap();
-        change_one(&mut file, key, &details("2026-10-19T10:00:00", 60), None).unwrap();
+        change_one(
+            &mut file,
+            key,
+            &details("2026-10-19T10:00:00", 60),
+            None,
+            "",
+        )
+        .unwrap();
         assert_eq!(starts(&file.write()), ["10-19 12:00"]);
         assert!(!exclude(&mut file, key), "nothing is left");
     }

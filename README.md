@@ -26,8 +26,11 @@ Dockpost finds the servers for most addresses. Some providers want a setting fir
 
 - Dockpost shows what the servers have. If they refuse the password that works for mail, the account
   has mail only.
-- A change writes only what Dockpost shows. Attendees, photos, categories and everything else that
+- A change writes only what Dockpost shows. Photos, categories and everything else that
   Dockpost does not know stay as they are.
+- Guests are invited by the server if it does that by itself (`calendar-auto-schedule`). For others
+  Dockpost sends the mails from the same account
+  ([ADR 32](https://github.com/dockpost/dockpost/blob/main/docs/decisions/0032-the-server-invites-guests-and-dockpost-only-where-it-does-not.md)).
 - One occurrence of a series can be changed or removed without the others.
 - Changes from other devices show with the next sync.
 - Groups of contacts are not shown.
@@ -67,6 +70,7 @@ scripts/dist.sh   # builds the component into dist/, next to addon.toml
 | `src/content.rs` | the lines that iCalendar and vCard files are made of |
 | `src/ical.rs` | times, zones and series in calendar files |
 | `src/calendar.rs`, `src/tasks.rs`, `src/contacts.rs` | reading and changing events, tasks and contacts |
+| `src/guests.rs` | who is invited to an event, and what they answered |
 
 `wit/provider.wit` is a copy of the contract in Dockpost's
 [`wit/`](https://github.com/dockpost/dockpost/tree/main/wit); take a new version of it from

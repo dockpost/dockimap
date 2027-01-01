@@ -5,6 +5,7 @@ use mail_builder::headers::address::Address as Header;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::mime::MimePart;
 
+use crate::content::Block;
 use crate::dockpost::provider::connections::{self, Connection, Part, Range};
 use crate::exports::dockpost::provider::mail_files::File;
 use crate::exports::dockpost::provider::mail_store::{Account, Address, Outgoing, Role};
@@ -22,7 +23,7 @@ pub struct Message<'a> {
     outgoing: &'a Outgoing,
     html: Option<&'a str>,
     files: &'a [File],
-    /// An answer to an invitation, which goes along with the text (RFC 6047).
+    /// An invitation or an answer to one, which goes along with the text (RFC 6047).
     pub calendar: Option<&'a str>,
     /// The message it answers and those before, without angle brackets.
     answers: Option<String>,
@@ -93,8 +94,14 @@ impl<'a> Message<'a> {
         let text = MimePart::new("text/plain", outgoing.text.as_str());
         let html = self.html.map(|html| MimePart::new("text/html", html));
         let calendar = self.calendar.map(|reply| {
+            let method = Block::parse(reply).map(|file| file.text("METHOD"));
+            let method = match method.as_deref() {
+                Some("REQUEST") => "REQUEST",
+                Some("CANCEL") => "CANCEL",
+                _ => "REPLY",
+            };
             let kind = ContentType::new("text/calendar")
-                .attribute("method", "REPLY")
+                .attribute("method", method)
                 .attribute("charset", "utf-8");
             MimePart::new(kind, reply)
         });

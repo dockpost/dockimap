@@ -693,6 +693,16 @@ fn slim(data: &str) -> String {
     out
 }
 
+/// Whether the server writes to the guests of events by itself (RFC 6638, section 2).
+pub fn invites(collection: &str) -> Result<bool, Error> {
+    let reply = send(http::Method::Other("OPTIONS".into()), collection, &[], None)?;
+    // A server may list what it can in one header or in several.
+    let can = (reply.headers.iter())
+        .filter(|(name, _)| name.eq_ignore_ascii_case("dav"))
+        .any(|(_, can)| can.split(',').any(|c| c.trim() == "calendar-auto-schedule"));
+    Ok(can)
+}
+
 /// An object as the server has it now, and its ETag; `None` if it is gone.
 pub fn get(href: &str) -> Result<Option<(String, Option<String>)>, Error> {
     let reply = send(http::Method::Get, href, &[], None)?;
