@@ -186,6 +186,25 @@ pub fn attachments(account: &Account, email: &str) -> Result<Vec<Attachment>, Er
     Ok(contents.attachments.iter().map(attachment).collect())
 }
 
+/// The invitation in a message: the part calendars send, or else a file of that kind.
+pub fn calendar(account: &Account, email: &str) -> Result<Option<String>, Error> {
+    /// Far more than any meeting takes.
+    const MAX_SIZE: u64 = 1 << 20;
+    let Some((mut session, place)) = find(account, email)? else {
+        return Ok(None);
+    };
+    let found = contents(&mut session, &[place.uid])?;
+    let parts = || found.iter().flat_map(|(_, c)| &c.attachments);
+    let first = |kind| parts().find(|p| p.media_type == kind && p.size <= MAX_SIZE);
+    let Some(part) = first("text/calendar").or_else(|| first("application/ics")) else {
+        return Ok(None);
+    };
+    let (uid, number) = (place.uid, &part.number);
+    let answer = session.command(&format!("UID FETCH {uid} (UID BODY.PEEK[{number}])"))?;
+    let bytes = answer.messages().find_map(|m| field(m, "BODY["));
+    Ok(bytes.and_then(Value::bytes).map(|bytes| text(part, bytes)))
+}
+
 pub fn images(account: &Account, email: &str) -> Result<Vec<Image>, Error> {
     let contents = contents_of(account, email)?;
     let mut out: Vec<Image> = Vec::new();

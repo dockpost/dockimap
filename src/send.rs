@@ -2,6 +2,7 @@
 
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as Header;
+use mail_builder::headers::content_type::ContentType;
 use mail_builder::mime::MimePart;
 
 use crate::dockpost::provider::connections::{self, Connection, Part, Range};
@@ -21,6 +22,8 @@ pub struct Message<'a> {
     outgoing: &'a Outgoing,
     html: Option<&'a str>,
     files: &'a [File],
+    /// An answer to an invitation, which goes along with the text (RFC 6047).
+    pub calendar: Option<&'a str>,
     /// The message it answers and those before, without angle brackets.
     answers: Option<String>,
     references: Vec<String>,
@@ -38,6 +41,7 @@ impl<'a> Message<'a> {
             outgoing,
             html,
             files,
+            calendar: None,
             answers: None,
             references: Vec::new(),
         };
@@ -87,12 +91,19 @@ impl<'a> Message<'a> {
             message = message.bcc(header(&outgoing.bcc));
         }
         let text = MimePart::new("text/plain", outgoing.text.as_str());
-        let mut body = match self.html {
-            Some(html) => MimePart::new(
-                "multipart/alternative",
-                vec![text, MimePart::new("text/html", html)],
-            ),
-            None => text,
+        let html = self.html.map(|html| MimePart::new("text/html", html));
+        let calendar = self.calendar.map(|reply| {
+            let kind = ContentType::new("text/calendar")
+                .attribute("method", "REPLY")
+                .attribute("charset", "utf-8");
+            MimePart::new(kind, reply)
+        });
+        let others: Vec<_> = html.into_iter().chain(calendar).collect();
+        let mut body = if others.is_empty() {
+            text
+        } else {
+            let all = std::iter::once(text).chain(others).collect::<Vec<_>>();
+            MimePart::new("multipart/alternative", all)
         };
         // The core puts the files in: each has a mark here in place of its bytes.
         let mark = format!("dockpost-file-{:x}-", crate::store::random());
@@ -584,6 +595,7 @@ mod tests {
             outgoing: &outgoing,
             html: Some("<p>Hi</p>"),
             files: &files,
+            calendar: None,
             answers: Some("0@example.com".to_owned()),
             references: vec!["-1@example.com".to_owned(), "0@example.com".to_owned()],
         };
@@ -613,6 +625,19 @@ mod tests {
         );
         assert_eq!(parsed.body_html(0).unwrap().trim(), "<p>Hi</p>");
         assert_eq!(parsed.attachments().count(), 2);
+
+        let answer = Message {
+            html: None,
+            files: &[],
+            calendar: Some("BEGIN:VCALENDAR\r\n"),
+            ..message
+        };
+        let answer = written(&answer.parts(false, 0).unwrap()).to_lowercase();
+        assert!(answer.contains("multipart/alternative"), "{answer}");
+        assert!(
+            answer.contains("text/calendar") && answer.contains("method=\"reply\""),
+            "{answer}"
+        );
 
         let stuffed = written(&stuffed(vec![Part::Bytes(b".a\r\n.\r\nb.".to_vec())]));
         assert_eq!(stuffed, "..a\r\n..\r\nb.");

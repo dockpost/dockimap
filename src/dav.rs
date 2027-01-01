@@ -20,6 +20,9 @@ const APPLE: &str = "http://apple.com/ns/ical/";
 const SERVER: &str = "http://calendarserver.org/ns/";
 const NAMESPACES: &str = r#"xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav" xmlns:i="http://apple.com/ns/ical/" xmlns:s="http://calendarserver.org/ns/""#;
 
+/// What a server says that does not let a guest change its own copy of a meeting.
+const KEPT: &str = "allowed-attendee-scheduling-object-change";
+
 const MAX_REDIRECTS: usize = 5;
 /// Objects asked for at once, and at most in one round of a sync.
 const TOGETHER: usize = 50;
@@ -124,6 +127,7 @@ fn send(
     })?;
     match reply.status {
         401 => Err(Error::Unauthorized),
+        403 if reply.body.contains(KEPT) => Ok(reply),
         403 => Err(failed("the server does not allow this")),
         429 | 500.. => Err(Error::Unreachable(format!(
             "the server answered HTTP {}",
@@ -704,13 +708,48 @@ pub fn get(href: &str) -> Result<Option<(String, Option<String>)>, Error> {
     }
 }
 
+/// The events that have this in their UID, as their addresses and texts.
+pub fn with_uid(collection: &Collection, uid: &str) -> Result<Vec<(String, String)>, Error> {
+    let body = format!(
+        r#"<c:calendar-query {NAMESPACES}><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match collation="i;octet">{}</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#,
+        escaped(uid)
+    );
+    let reply = xml("REPORT", &collection.href, "1", body)?;
+    if reply.status != 207 {
+        return Err(status(&reply));
+    }
+    let found = read_objects(Kind::Calendars, &collection.href, &reply.body)?;
+    Ok(found
+        .into_iter()
+        .map(|(href, _, data)| (href, data))
+        .collect())
+}
+
 /// Writes an object that is still as `etag` says.
 pub fn put(kind: Kind, href: &str, data: String, etag: Option<&str>) -> Result<(), Error> {
+    written(replace(kind, href, data, etag)?)
+}
+
+/// Writes an event like `put`; `false` if the server keeps its own copy of the meeting.
+pub fn put_unless_kept(href: &str, data: String, etag: Option<&str>) -> Result<bool, Error> {
+    let reply = replace(Kind::Calendars, href, data, etag)?;
+    if reply.body.contains(KEPT) {
+        return Ok(false);
+    }
+    written(reply).map(|()| true)
+}
+
+fn replace(
+    kind: Kind,
+    href: &str,
+    data: String,
+    etag: Option<&str>,
+) -> Result<http::Response, Error> {
     let headers = [
         ("content-type", kind.media_type()),
         ("if-match", etag.unwrap_or("*")),
     ];
-    written(send(http::Method::Put, href, &headers, Some(data))?)
+    send(http::Method::Put, href, &headers, Some(data))
 }
 
 /// Writes a new object into a collection and returns its address.
@@ -754,7 +793,16 @@ pub fn relocate(href: &str, collection: &str) -> Result<(), Error> {
 }
 
 pub fn delete(href: &str) -> Result<(), Error> {
-    let reply = send(http::Method::Delete, href, &[], None)?;
+    delete_with(href, &[])
+}
+
+/// Deletes an event and keeps the server from answering for the user (RFC 6638, section 8.1).
+pub fn delete_quietly(href: &str) -> Result<(), Error> {
+    delete_with(href, &[("schedule-reply", "F")])
+}
+
+fn delete_with(href: &str, headers: &[(&str, &str)]) -> Result<(), Error> {
+    let reply = send(http::Method::Delete, href, headers, None)?;
     match reply.status {
         404 | 410 => Ok(()),
         _ => written(reply),

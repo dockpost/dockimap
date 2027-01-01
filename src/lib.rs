@@ -10,26 +10,29 @@ wit_bindgen::generate!({
     inline: "
         package dockpost:imap;
         world imap {
-            include dockpost:provider/mail-html-provider@1.13.0;
-            export dockpost:provider/mail-attachments@1.13.0;
-            export dockpost:provider/mail-attachment-data@1.13.0;
-            export dockpost:provider/mail-files@1.13.0;
-            export dockpost:provider/mail-recipients@1.13.0;
-            export dockpost:provider/mail-headers@1.13.0;
-            export dockpost:provider/mail-bodies@1.13.0;
-            export dockpost:provider/mail-search@1.13.0;
-            export dockpost:provider/mail-embedded@1.13.0;
-            export dockpost:provider/mail-folders@1.13.0;
-            export dockpost:provider/mail-watch@1.13.0;
-            export dockpost:provider/mail-headers-many@1.13.0;
-            export dockpost:provider/calendar-store@1.13.0;
-            export dockpost:provider/calendar-reminders@1.13.0;
-            export dockpost:provider/tasks-store@1.13.0;
-            export dockpost:provider/contacts-store@1.13.0;
-            export dockpost:provider/mail-find@1.13.0;
-            export dockpost:provider/mail-source@1.13.0;
-            import dockpost:provider/http@1.13.0;
-            import dockpost:provider/servers@1.13.0;
+            include dockpost:provider/mail-html-provider@1.14.0;
+            export dockpost:provider/mail-attachments@1.14.0;
+            export dockpost:provider/mail-attachment-data@1.14.0;
+            export dockpost:provider/mail-files@1.14.0;
+            export dockpost:provider/mail-recipients@1.14.0;
+            export dockpost:provider/mail-headers@1.14.0;
+            export dockpost:provider/mail-bodies@1.14.0;
+            export dockpost:provider/mail-search@1.14.0;
+            export dockpost:provider/mail-embedded@1.14.0;
+            export dockpost:provider/mail-folders@1.14.0;
+            export dockpost:provider/mail-watch@1.14.0;
+            export dockpost:provider/mail-headers-many@1.14.0;
+            export dockpost:provider/calendar-store@1.14.0;
+            export dockpost:provider/calendar-reminders@1.14.0;
+            export dockpost:provider/tasks-store@1.14.0;
+            export dockpost:provider/contacts-store@1.14.0;
+            export dockpost:provider/mail-find@1.14.0;
+            export dockpost:provider/mail-source@1.14.0;
+            export dockpost:provider/mail-invitations@1.14.0;
+            export dockpost:provider/mail-answers@1.14.0;
+            export dockpost:provider/calendar-files@1.14.0;
+            import dockpost:provider/http@1.14.0;
+            import dockpost:provider/servers@1.14.0;
         }
     ",
     path: "wit",
@@ -43,6 +46,7 @@ mod content;
 mod dav;
 mod folders;
 mod ical;
+mod invitations;
 mod parse;
 mod read;
 mod send;
