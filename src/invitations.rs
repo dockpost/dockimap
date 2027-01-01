@@ -6,6 +6,7 @@ use crate::dav::{self, Kind};
 use crate::exports::dockpost::provider::calendar_files as objects;
 use crate::exports::dockpost::provider::mail_answers::{self as answers, Answer};
 use crate::exports::dockpost::provider::mail_invitations::{self as invitations, Invitation};
+use crate::exports::dockpost::provider::mail_meetings as meetings;
 use crate::exports::dockpost::provider::mail_store::{Account, Error, Outgoing};
 use crate::send::{self, Message};
 use crate::{Imap, ical, read, served};
@@ -30,6 +31,14 @@ impl answers::Guest for Imap {
     ) -> Result<(), Error> {
         let mut message = Message::new(&account, &message, None, &[])?;
         message.calendar = Some(&reply);
+        send::submit(&message)
+    }
+}
+
+impl meetings::Guest for Imap {
+    fn send(account: Account, message: Outgoing, calendar: String) -> Result<(), Error> {
+        let mut message = Message::new(&account, &message, None, &[])?;
+        message.calendar = Some(&calendar);
         send::submit(&message)
     }
 }

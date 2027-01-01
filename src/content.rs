@@ -101,6 +101,16 @@ impl<'a> Property<'a> {
         format!("{line}:{value}")
     }
 
+    /// The line with this parameter set, as the last one.
+    pub fn with_param(&self, name: &str, value: &str) -> String {
+        let mut line = self.group.map(|g| format!("{g}.")).unwrap_or_default();
+        line.push_str(&self.name);
+        for (name, value) in self.params.iter().filter(|(n, _)| n != name) {
+            line.push_str(&format!(";{name}={value}"));
+        }
+        format!("{line};{name}={value}:{}", self.value)
+    }
+
     pub fn text(&self) -> String {
         unescape(self.value)
     }
